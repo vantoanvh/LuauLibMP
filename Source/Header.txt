@@ -1,23 +1,16 @@
 LibMP for Luau
-Access Roblox MicroProfiler data in Roblox Engine and standalone Lute CLI programs.
-A native Luau implementation: no WebAssembly module, native library or other language package.
+Read Roblox MicroProfiler captures from Roblox Engine or Lute CLI, in plain Luau (no WebAssembly).
 https://github.com/Roblox/libmp
 
-An AI agent (Claude, Anthropic) translated this artifact by hand from the original LibMP source,
-https://github.com/Roblox/libmp at commit {Commit} (directory src).
-Build timestamp: {Timestamp}
-LibMP library version: {LibraryVersion}
-LibMP data-format version: {DataFormatVersion}
+Translated by hand by an AI agent (Claude, Anthropic) from LibMP src at commit {Commit}.
+Built {Timestamp}. LibMP library version {LibraryVersion}, data-format version {DataFormatVersion}.
 
-LibMP and the translated LibMP code are distributed under the MIT License:
-https://github.com/Roblox/libmp/blob/HEAD/LICENSE
-Bundled third-party portions keep their own licenses, listed below.
+License: LibMP and this translation are MIT, https://github.com/Roblox/libmp/blob/HEAD/LICENSE.
+Bundled code keeps its own license:
 
-This bundle includes:
-- LZ4 1.10.0 (BSD 2-Clause License): the frame decoder and the frame encoder, translated to Luau
-  from the copy vendored in LibMP (src/dependencies/lz4 at the commit above).
-  License: https://github.com/Roblox/libmp/blob/HEAD/src/dependencies/lz4/LICENSE
-  Source: https://github.com/lz4/lz4/tree/v1.10.0
+- LZ4 1.10.0 frame decoder and encoder, translated from LibMP's vendored copy (BSD 2-Clause).
+  https://github.com/lz4/lz4/tree/v1.10.0
+  https://github.com/Roblox/libmp/blob/HEAD/src/dependencies/lz4/LICENSE
 
   LZ4 Library
   Copyright (c) 2011-2020, Yann Collet
@@ -43,10 +36,10 @@ This bundle includes:
   ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
   (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
   SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-- rbx-cryptography Base64 (MIT License): the Base64 pair decode tables and unrolled encode/decode
-  loops are adapted from src/Utilities/Base64.luau.
-  License: https://github.com/daily3014/rbx-cryptography/blob/HEAD/LICENSE
-  Source: https://github.com/daily3014/rbx-cryptography/tree/b6d99c74c0a6aff5954f47154d98fc821640a3f4
+
+- Base64 pair tables and unrolled loops, adapted from rbx-cryptography (MIT).
+  https://github.com/daily3014/rbx-cryptography/tree/b6d99c74c0a6aff5954f47154d98fc821640a3f4
+  https://github.com/daily3014/rbx-cryptography/blob/HEAD/LICENSE
 
   MIT License
 
@@ -70,48 +63,36 @@ This bundle includes:
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
 
-Requirements:
-- A Luau runtime with `const` declarations, the `buffer` library and `bit32.byteswap`.
-- Roblox Engine: install LibMP as a ModuleScript in ReplicatedStorage (uses MicroProfilerService).
-- Lute CLI: place LibMP.luau beside the script (uses the built-in @std/fs and @lute/process).
-- No other runtime dependencies.
+Needs a Luau with `const`, `buffer` and `bit32.byteswap`; nothing else.
+Roblox: put it in ReplicatedStorage (uses MicroProfilerService).
+Lute: put LibMP.luau next to your script (uses @std/fs and @lute/process).
 
-Minimal usage in Roblox Engine:
-  local LibMP = require("@game/ReplicatedStorage/LibMP")
-  local session = LibMP.Session.OpenFromLiveData()
-  if session then session:Dispose() end
-
-Minimal usage in Lute CLI:
   local LibMP = require("./LibMP")
-  local session = LibMP.Session.OpenFromFile("capture.x.html") -- or "capture.gprx"
+  local session = LibMP.Session.OpenFromFile("capture.x.html") -- capture.gprx works too
   if session then
     print(session:GetFrameIdMax())
     session:Dispose()
   end
 
 Compatibility deviations:
-- LZ4 compression is supported (requested by the user): ContainerFormat Compressed, CompressedAscii
-  and CompressedHtml conversions produce the same bytes as the official Luau build, instead of the
-  unsupported result the translation prompt asks for.
-- Trusted input only (requested by the user, as in the official Luau build): no FlatBuffers
-  verification and no malformed-data validation beyond what reading needs. Malformed input can
-  raise a Luau error or return wrong values; every access stays inside bounds-checked Luau buffers.
-- No metatables and no table.freeze: public objects are plain tables whose methods are fields
-  (getmetatable returns nil, pairs lists methods), and Enums, Versions, Experimental and other
-  tables the official build freezes are writable.
-- GetMemUsed returns the bytes of capture and payload buffers the library holds now and
-  GetMemReserved the most it has held; the official build reports its WebAssembly heap.
-- Boolean getters of descriptor views (for example GroupDesc:IsGpu()) return the stored value, as
-  the C++ library does; the official Luau build returns true for any present field.
-- OpenFromExternalProvider ignores cacheSize; the provider may be called with different reads.
-- Get* views stay valid after later calls; the official build may invalidate them (allowed by its
-  contract).
+- LZ4 compression works (my choice): Compressed, CompressedAscii and CompressedHtml conversions
+  give the same bytes as the official build, where the translation prompt says to refuse them.
+- Trusted input only (my choice, like the official build): no FlatBuffers verification. Bad input
+  can error or return wrong values, but never reads outside a Luau buffer.
+- No metatables or table.freeze: methods are plain fields, and Enums, Versions, Experimental and
+  the other tables the official build freezes are writable.
+- GetMemUsed / GetMemReserved count the capture and payload buffers held now / at most, not a
+  WebAssembly heap.
+- Boolean descriptor getters (e.g. GroupDesc:IsGpu()) return the stored value like C++; the
+  official build returns true whenever the field exists.
+- OpenFromExternalProvider ignores cacheSize and may ask the provider for different reads.
+- Get* views stay valid after later calls (the official build may invalidate them).
 - LogIteratorThreadStackElement:CustomData(obj) ignores obj and returns a new view.
-- Tools: a format outside 0..3, including -1, returns nil (the official build treats -1 as Raw).
-  When a payload fails to decode, ConvertToFile leaves an empty file instead of a partial one.
-- Iterator Configure: a boolean in a vector option raises an error (the official build stores it
-  as a byte); a non-number scalar option raises the range error; with several invalid options the
-  reported one can differ.
-- Fractional or negative index arguments are not converted bit for bit like the WebAssembly build.
-- Label regions with equal start positions may be returned in a different order.
-- Error messages differ in text, including calls on a disposed session.
+- Tools: a format outside 0..3 (including -1) returns nil; the official build treats -1 as Raw.
+  If a payload fails to decode, ConvertToFile leaves an empty file, not a partial one.
+- Iterator Configure: a boolean in a vector option errors (the official build stores a byte), a
+  non-number scalar option gives the range error, and with several bad options a different one
+  may be reported.
+- Fractional or negative indices are not converted bit-for-bit like the WebAssembly build.
+- Label regions that start at the same position may come back in another order.
+- Error messages are worded differently, including after Dispose.
