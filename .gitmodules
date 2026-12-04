@@ -1,0 +1,3 @@
+[submodule "Upstream"]
+	path = Upstream
+	url = https://github.com/Roblox/libmp.git

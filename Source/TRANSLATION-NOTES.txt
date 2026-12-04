@@ -1,0 +1,212 @@
+LibMP for Luau: translation notes
+=================================
+
+Source: https://github.com/Roblox/libmp, directory src, commit
+23573b949ed027fdf8820f969bea525b96c357cc (2026-10-08), unmodified.
+Result: one Luau file, LibMP.luau, a drop-in replacement for the official WebAssembly-based
+LibMP.luau (same public API as mp_api/langs/luau/libmp_api.luau and the API reference).
+Translated by an AI agent (Claude, Anthropic), by hand, module by module, in dependency order.
+
+The public API, the trust model and the deviations are listed in the header of LibMP.luau. This
+file records the internal choices behind them.
+
+
+1. Layout
+---------
+
+The source is 21 modules in Source/LibMP; Harness/harness.py bundles them into one file (each
+module becomes a loader function; a small require shim resolves them). Every module begins with a
+header naming the C++ files and classes it translates.
+
+  Container      gprx_container: block headers (raw and hex), magic and trailer blocks, payload
+                 decoding (raw, LZ4, Base64, LZ4+Base64), single-buffer and provider sources.
+  Lz4Decode      lz4frame.c/lz4.c decompression (frames back to back, skippable frames).
+  Lz4Encode      LZ4 1.10.0 frame encoder, byte-identical to the official 32-bit Wasm build.
+  Base64         stream_processor.cpp Base64Processor.
+  KvStore        the KV store hash tables, read in place from the decoded payload.
+  Capture        c_api.cpp session core: sync, tracks/segments, KV store selection, queries,
+                 object locators, caches keyed by bucket.
+  Views          mp_types.fbs layouts: getter classes for tables and structs, and Unpack.
+  Session        the public Session class: opening (memory, file, slot, live data, external
+                 provider), object/label caches, locks, sync and Dispose.
+  Arrays         ScalarArray, StructArray, CounterSampleArray.
+  LogIterator, CounterIterator, IteratorConfig, Find, LabelText
+                 the iterators, their configuration, search helpers and label text.
+  Control, ControlChannel, ExperimentalV1
+                 the control-channel handshake and commands through MicroProfilerService.
+  Serialize, Tools
+                 container serialization and format conversion.
+  Memory         GetMemUsed / GetMemReserved accounting.
+  init           the public module table, Enums, Versions, DataChanged hookup.
+
+
+2. Departures from the C++ design
+---------------------------------
+
+- No C API handle layer, allocator, ntd_stdlib containers, FlatBuffers runtime or
+  HybridLookupTable/Set. Data stays in Luau buffers; lookups use Luau tables keyed by number.
+- Payloads are decoded lazily, one block at a time, the first time a query needs them, and kept
+  while the block is live. Raw payloads in a memory source are read in place (no copy).
+- KV lookups read the on-disk hash tables straight from the payload buffer: no per-store decoding
+  pass and no allocation per lookup.
+- Object locators stay split (block id, element index) where precision matters; u64 values
+  returned to users are Low + High * 2^32 doubles, as the official views return them.
+- Views are table.clone of a per-type class table plus Buffer/Position fields; getters are
+  closures generated from one field schema per type, which also drives Unpack. Classes are
+  presized so a clone never grows. No metatables or table.freeze (project style rule).
+- The FlatBuffers layouts are hand-encoded from mp_types.fbs (vtable slots and struct offsets);
+  only reading is needed, so no builder or verifier is included.
+- Conversion builds the whole output in one buffer, then returns it or writes it in one call.
+- Cleanup is Dispose plus the garbage collector: Luau tables have no finalizers, and every buffer
+  the library holds is collected once unreferenced, so a forgotten Dispose leaks nothing beyond
+  the object's lifetime. The official Luau wrapper has no finalizer either.
+
+Omitted producer paths: the capture builder and FlatBuffers building are not reachable through
+the Luau API and are not translated. LZ4 compression is kept (see the header).
+
+
+3. Performance choices
+----------------------
+
+Measured with Lute's native code generation; the file starts with --!native, --!optimize 2 and
+--!strict (every module type-checks in strict mode). It also runs interpreted (about 3x slower on
+the hot paths).
+
+- Non-inlined calls cost about 20 ns each, so hot paths avoid them: small local functions are
+  left for the compiler to inline, Unpack is one loop over the schema with no calls per field, and
+  uncached Fetch* unpacks straight from the payload without building a view.
+- Object cache: positive entries per bucket, plus a negative cache for missing ids that restores
+  GetObjSize and is used only outside locks and while no sync is pending; both are cleared
+  exactly where the C++ clears its bucket caches.
+- LogIterator Step has a fast path for entries inside the current thread log; the state view is
+  updated in place.
+- LZ4 decode copies short literals and matches with 4-byte reads and writes instead of
+  buffer.copy (the output always has room, so overwritten bytes are rewritten later); longer runs
+  use buffer.copy.
+- Base64 follows rbx-cryptography (https://github.com/daily3014/rbx-cryptography, Base64.luau):
+  decoding looks up each character pair in two 65536-entry u32 tables whose values sit in their
+  final byte positions, so a group is one OR and one 32-bit store; invalid characters set bit 31
+  and are checked once after the loop. Encoding reads three bytes with one 32-bit load and writes
+  four characters with one store. Both loops are unrolled 8 times. The decode tables (512 KB) are
+  built on first use.
+
+Lz4Encode and Serialize keep module-level scratch state; conversion never yields, so it cannot be
+re-entered.
+
+
+4. Trust model
+--------------
+
+Like the official Luau build, the library expects well-formed captures from trusted sources
+(user decision). It performs the checks reading needs (block and payload bounds, sizes, frame
+magic) but no FlatBuffers verification. Malformed input can raise a Luau error or return wrong
+values. All reads go through bounds-checked Luau buffers, so failures stay inside the Luau
+sandbox. The library has not been audited for termination on adversarial input.
+
+
+5. Runtime assumptions
+----------------------
+
+- Luau with `const` declarations, the buffer library and bit32.byteswap/countrz.
+- Roblox Engine: MicroProfilerService (ProcessCommand, slot snapshots, DataChanged). Tested in
+  Roblox Studio (engine 0.749), Edit mode and Play mode (server); see Tests.
+- In Studio Edit mode the engine fires no DataChanged events, so a live session keeps the layout
+  it last synced; call SetSyncRequired before reading newer data. In Play mode DataChanged fires
+  every frame and live sessions sync on their own. This is engine behavior; the official wrapper
+  uses the same mechanism.
+- Lute CLI: @std/fs and @lute/process (file sessions, OpenFromLiveData reading the file named by
+  the script argument, ConvertToFile).
+
+
+6. Reproduction
+---------------
+
+Tools used: Python 3.15.2, Lute 1.0.1, CMake 4.4.4 with Ninja and a C++ compiler (native oracle),
+the upstream build script (official Spider baseline) and LuauWasm (second baseline). Upstream is
+the git submodule Upstream (Roblox/libmp at the commit above; git submodule update --init), and
+`baselines` needs the LUAUWASM environment variable set to the luauwasm executable.
+
+  python Harness/harness.py baselines  # official Spider build and LuauWasm build of the same .wasm
+  python Harness/harness.py native      # parity_tool and libmp_benchmark from the same commit
+  python Harness/harness.py bundle [--out PATH] [--timestamp "YYYY-MM-DD HH:MM:SS UTC"]
+  python Harness/harness.py parity [spider luauwasm port] [--capture PATH]
+  python Harness/harness.py smoke [targets]
+  python Harness/harness.py bench [targets] [--native]
+  python Harness/harness.py size
+
+The bundle is a pure function of Source/ and the timestamp (default: SOURCE_DATE_EPOCH, else the
+current time).
+
+
+7. Tests
+--------
+
+- Parity: the upstream parity_summary.luau, unchanged, against native parity_tool on the
+  generated fixture (parity_tool build-related): 103,722 lines identical.
+- Smoke: the upstream tests/luau/smoke.luau, unchanged: pass (includes conversion).
+- Object and negative caches: a scripted sequence of hits, misses, syncs and locks compared line
+  for line with the official Spider build: identical.
+- Conversion: all four ContainerFormat outputs match the official Spider build byte for byte, and
+  Compressed and CompressedAscii captures open and convert back to the identical Raw bytes.
+- Real capture: a 16-frame capture taken in Roblox Studio with Control:CaptureToBufferSync
+  (365 KB raw), checked with `parity --capture`: 21,580 lines identical to native for the port
+  and both baselines.
+- Roblox Studio (the port as a ModuleScript in ReplicatedStorage): module load, Control handshake
+  (IsBackendAccessible/VersionCompatible/Ready), EnableProfiler, EnableCapture, SetFrameLimit,
+  SetMemTargetMB, ShowUI, CaptureToBufferSync (Raw and CompressedAscii), CaptureToSlotSync,
+  OpenFromSlot, SaveSlotToBuffer, ResetSlot, OpenFromLiveData with automatic sync in Play mode,
+  a slot captured in Play mode read back in Edit mode, log and counter iterators, all four
+  conversions with round trips, and the error after Dispose. The benchmark workloads give the
+  same checksums in Studio as in Lute for all builds.
+- Not added: separate tests for malformed input, lifetimes and cleanup (the user asked for no
+  new tests; the upstream tests above cover lifetimes and cleanup of the public API).
+
+
+8. Benchmarks
+-------------
+
+Setup: AMD Ryzen 9 8940HX, Windows 11, Lute 1.0.1, the upstream tests/benchmark/benchmark.luau
+unchanged (warmups 2, iterations 7, passes 3; logs 1/2/1) on the 1.2 MB fixture, median ms.
+"off"/"on" is the object cache. Checksums match across all builds.
+
+  case          native    spider  luauwasm     port
+  shared/off     0.361     95.0      32.2       4.34
+  fresh/off      0.391    102.8      35.2       4.61
+  logs/off       6.72    2323       574       107
+  shared/on      0.140      3.33      2.83      1.47
+  fresh/on       0.478     41.5      12.4       3.05
+  logs/on        3.46     687       148        60.0
+
+The fixture stores raw payloads, so the benchmark does not decode LZ4 or Base64. Conversion of
+the same capture through Tools (best of 5, ms):
+
+                       spider  luauwasm   port
+  LZ4 encode            157       23       15
+  LZ4+Base64 encode     414       49       16
+  LZ4 decode             69        3.5      3.1
+  LZ4+Base64 decode     326       25        4.5
+
+Real Studio capture (365 KB raw, 16 frames, 18,797 log entries; same benchmark workloads, logs
+passes 1/3/1), median ms. The Studio column is the port run inside Roblox Studio Edit mode (by
+the MCP plugin, not a game server).
+
+  case          spider  luauwasm   port (Lute)   port (Studio)
+  shared/off     46.4     12.0        2.00           2.77
+  fresh/off      53.2     12.1        2.12           3.31
+  logs/off      422       91.9       21.7           25.4
+  shared/on       1.08     1.25       0.68           0.80
+  fresh/on       20.0      4.93       1.45           2.49
+  logs/on        88.2     25.0       12.2           13.8
+
+Loading the module in Studio (require of the 21 ModuleScripts) took 85 ms.
+
+Native code generation is active in Studio: with --!native removed from every module, a log
+traversal with fetches ran 1.5-1.75x slower. On one 8.9 MB Studio capture, the same port-only
+workload (no benchmark hashing) runs in Studio within about 20% of Lute (open 1.4 vs 1.9 ms,
+steps 5.7 vs 6.1 ms, logs with uncached fetches 32.8 vs 27.7 ms, LZ4+Base64 decode 18.2 vs
+13.8 ms), so most of the gap in the table above is the benchmark's own hashing code running in
+Studio's command context. File-wide --!native is kept: per-function @native would only reduce
+the amount of native code, and Studio reported no native-code limits.
+
+Size: the bundle is 231 KB, 6,828 non-blank lines (official Spider build 3.4 MB, 102,446 lines;
+LuauWasm build 2.8 MB, 68,446 lines).

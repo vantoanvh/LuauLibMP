@@ -1,0 +1,117 @@
+LibMP for Luau
+Access Roblox MicroProfiler data in Roblox Engine and standalone Lute CLI programs.
+A native Luau implementation: no WebAssembly module, native library or other language package.
+https://github.com/Roblox/libmp
+
+An AI agent (Claude, Anthropic) translated this artifact by hand from the original LibMP source,
+https://github.com/Roblox/libmp at commit {Commit} (directory src).
+Build timestamp: {Timestamp}
+LibMP library version: {LibraryVersion}
+LibMP data-format version: {DataFormatVersion}
+
+LibMP and the translated LibMP code are distributed under the MIT License:
+https://github.com/Roblox/libmp/blob/HEAD/LICENSE
+Bundled third-party portions keep their own licenses, listed below.
+
+This bundle includes:
+- LZ4 1.10.0 (BSD 2-Clause License): the frame decoder and the frame encoder, translated to Luau
+  from the copy vendored in LibMP (src/dependencies/lz4 at the commit above).
+  License: https://github.com/Roblox/libmp/blob/HEAD/src/dependencies/lz4/LICENSE
+  Source: https://github.com/lz4/lz4/tree/v1.10.0
+
+  LZ4 Library
+  Copyright (c) 2011-2020, Yann Collet
+  All rights reserved.
+
+  Redistribution and use in source and binary forms, with or without modification,
+  are permitted provided that the following conditions are met:
+
+  * Redistributions of source code must retain the above copyright notice, this
+    list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright notice, this
+    list of conditions and the following disclaimer in the documentation and/or
+    other materials provided with the distribution.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+  ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+  WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+  DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+  ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+  (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+  LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+  ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+- rbx-cryptography Base64 (MIT License): the Base64 pair decode tables and unrolled encode/decode
+  loops are adapted from src/Utilities/Base64.luau.
+  License: https://github.com/daily3014/rbx-cryptography/blob/HEAD/LICENSE
+  Source: https://github.com/daily3014/rbx-cryptography/tree/b6d99c74c0a6aff5954f47154d98fc821640a3f4
+
+  MIT License
+
+  Copyright (c) 2026 daily3014
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+Requirements:
+- A Luau runtime with `const` declarations, the `buffer` library and `bit32.byteswap`.
+- Roblox Engine: install LibMP as a ModuleScript in ReplicatedStorage (uses MicroProfilerService).
+- Lute CLI: place LibMP.luau beside the script (uses the built-in @std/fs and @lute/process).
+- No other runtime dependencies.
+
+Minimal usage in Roblox Engine:
+  local LibMP = require("@game/ReplicatedStorage/LibMP")
+  local session = LibMP.Session.OpenFromLiveData()
+  if session then session:Dispose() end
+
+Minimal usage in Lute CLI:
+  local LibMP = require("./LibMP")
+  local session = LibMP.Session.OpenFromFile("capture.x.html") -- or "capture.gprx"
+  if session then
+    print(session:GetFrameIdMax())
+    session:Dispose()
+  end
+
+Compatibility deviations:
+- LZ4 compression is supported (requested by the user): ContainerFormat Compressed, CompressedAscii
+  and CompressedHtml conversions produce the same bytes as the official Luau build, instead of the
+  unsupported result the translation prompt asks for.
+- Trusted input only (requested by the user, as in the official Luau build): no FlatBuffers
+  verification and no malformed-data validation beyond what reading needs. Malformed input can
+  raise a Luau error or return wrong values; every access stays inside bounds-checked Luau buffers.
+- No metatables and no table.freeze: public objects are plain tables whose methods are fields
+  (getmetatable returns nil, pairs lists methods), and Enums, Versions, Experimental and other
+  tables the official build freezes are writable.
+- GetMemUsed returns the bytes of capture and payload buffers the library holds now and
+  GetMemReserved the most it has held; the official build reports its WebAssembly heap.
+- Boolean getters of descriptor views (for example GroupDesc:IsGpu()) return the stored value, as
+  the C++ library does; the official Luau build returns true for any present field.
+- OpenFromExternalProvider ignores cacheSize; the provider may be called with different reads.
+- Get* views stay valid after later calls; the official build may invalidate them (allowed by its
+  contract).
+- LogIteratorThreadStackElement:CustomData(obj) ignores obj and returns a new view.
+- Tools: a format outside 0..3, including -1, returns nil (the official build treats -1 as Raw).
+  When a payload fails to decode, ConvertToFile leaves an empty file instead of a partial one.
+- Iterator Configure: a boolean in a vector option raises an error (the official build stores it
+  as a byte); a non-number scalar option raises the range error; with several invalid options the
+  reported one can differ.
+- Fractional or negative index arguments are not converted bit for bit like the WebAssembly build.
+- Label regions with equal start positions may be returned in a different order.
+- Error messages differ in text, including calls on a disposed session.
