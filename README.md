@@ -1,5 +1,7 @@
 # LuauLibMP
 
+**[Lastest release](https://github.com/vantoanvh/LuauLibMP/tree/main)**
+
 A strict-typed, native Luau port of **[LibMP](https://github.com/Roblox/libmp)**, with no WebAssembly.<br>
 It is a drop-in replacement for the official `LibMP.luau`.
 
